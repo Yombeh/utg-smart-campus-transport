@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>UTG Smart Campus Transport System</title>
+
+  <!-- Leaflet.js — free map library, no API key needed -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <!-- Socket.io — handles real-time connection to Node.js backend -->
+  <script src="/socket.io/socket.io.js"></script>
+
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: 'Segoe UI', Arial, sans-serif; background: #0f172a; color: white; height: 100vh; display: flex; flex-direction: column; }
+    header { background: #1e293b; padding: 12px 20px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #334155; flex-shrink: 0; }
+    .header-left h1 { font-size: 16px; color: #38bdf8; font-weight: 600; }
+    .header-left p  { font-size: 11px; color: #64748b; margin-top: 2px; }
+    #clock { font-size: 13px; color: #94a3b8; }
+    #map { flex: 1; }
+    #status-bar { background: #1e293b; padding: 10px 20px; display: flex; gap: 24px; border-top: 1px solid #334155; flex-shrink: 0; flex-wrap: wrap; }
+    .bus-card { display: flex; align-items: center; gap: 10px; }
+    .bus-icon { font-size: 20px; }
+    .bus-info { display: flex; flex-direction: column; }
+    .bus-name   { font-size: 12px; font-weight: 600; color: #e2e8f0; }
+    .bus-detail { font-size: 11px; color: #64748b; margin-top: 1px; }
+    .status-dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; flex-shrink: 0; }
+    .status-dot.arrived { background: #f59e0b; }  /* amber = parked */
+    .status-dot.lost    { background: #ef4444; }  /* red = signal lost */
+
+    /* Arrival popup */
+    #popup-overlay { display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.5); z-index: 9999; align-items: center; justify-content: center; }
+    #popup-overlay.show { display: flex; }
+    #popup-box { background: #1e293b; border: 1px solid #38bdf8; border-radius: 16px; padding: 32px 40px; text-align: center; max-width: 400px; box-shadow: 0 0 40px rgba(56,189,248,0.2); animation: popIn 0.3s ease; }
+    @keyframes popIn { from { transform: scale(0.8); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+    #popup-icon    { font-size: 48px; margin-bottom: 12px; }
+    #popup-title   { font-size: 20px; font-weight: 700; color: #38bdf8; margin-bottom: 8px; }
+    #popup-message { font-size: 14px; color: #94a3b8; line-height: 1.6; margin-bottom: 20px; }
+    #popup-timer   { font-size: 13px; color: #475569; }
+    #popup-bar-wrap { background: #0f172a; border-radius: 999px; height: 4px; margin-top: 8px; overflow: hidden; }
+    #popup-bar     { height: 100%; background: #38bdf8; width: 100%; }
+
+    /* Bus markers on the map */
+    .bus-marker { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+    .bus-marker .icon { font-size: 26px; filter: drop-shadow(0 2px 4px rgba(0,0,0,0.5)); }
+    .bus-marker .tag  { background: rgba(15,23,42,0.85); color: white; font-size: 9px; font-weight: 600; padding: 2px 6px; border-radius: 4px; white-space: nowrap; border: 1px solid rgba(255,255,255,0.15); }
+    .bus-marker .tag.arrived { background: rgba(245,158,11,0.9); color: #000; }  /* amber when parked */
+    .bus-marker .tag.lost    { background: rgba(239,68,68,0.9); }                /* red when signal lost */
+  </style>
+</head>
+<body>
+
+<header>
+  <div class="header-left">
+    <h1>🚌 UTG Smart Campus Transport System</h1>
+    <p>University of The Gambia — Distributed Transport Monitoring</p>
+  </div>
+  <div id="clock">--:--:--</div>
+</header>
+
+<div id="map"></div>
+
+<!-- Bottom status bar showing each bus state -->
+<div id="status-bar">
+  <div class="bus-card">
+    <div class="status-dot" id="dot-bus_A"></div>
+    <div class="bus-icon">🔴</div>
+    <div class="bus-info">
+      <div class="bus-name">Bus A — Fajara → Faraba</div>
+      <div class="bus-detail" id="detail-bus_A">Waiting...</div>
+    </div>
+  </div>
+  <div class="bus-card">
+    <div class="status-dot" id="dot-bus_B"></div>
+    <div class="bus-icon">🔵</div>
+    <div class="bus-info">
+      <div class="bus-name">Bus B — Westfield → Faraba</div>
+      <div class="bus-detail" id="detail-bus_B">Waiting...</div>
+    </div>
+  </div>
+  <div class="bus-card">
+    <div class="status-dot" id="dot-bus_C"></div>
+    <div class="bus-icon">🟢</div>
+    <div class="bus-info">
+      <div class="bus-name">Bus C — Brikama → Faraba</div>
+      <div class="bus-detail" id="detail-bus_C">Waiting...</div>
+    </div>
+  </div>
+</div>
+
+<!-- Popup shown when all buses arrive at UTG or return to base -->
+<div id="popup-overlay">
+  <div id="popup-box">
+    <div id="popup-icon">🚌</div>
+    <div id="popup-title">Bus Arrived!</div>
+    <div id="popup-message"></div>
+    <div id="popup-timer">Closing in 30 seconds...</div>
+    <div id="popup-bar-wrap"><div id="popup-bar"></div></div>
+  </div>
+</div>
+
+<script>
+  // Live clock in the header
+  setInterval(() => {
+    document.getElementById('clock').textContent = new Date().toLocaleTimeString();
+  }, 1000);
+
+  // Map centred on The Gambia to show all three routes
+  const map = L.map('map').setView([13.35, -16.60], 11);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '© OpenStreetMap contributors'
+  }).addTo(map);
+
+  // Fixed location markers for start and end points
+  const locationStyle = { radius: 8, fillColor: '#38bdf8', color: '#fff', weight: 2, fillOpacity: 0.9 };
+  L.circleMarker([13.4679, -16.6913], locationStyle).addTo(map).bindPopup('<b>Fajara Traffic Light</b><br>Bus A start');
+  L.circleMarker([13.4443, -16.6753], locationStyle).addTo(map).bindPopup('<b>Westfield</b><br>Bus B start');
+  L.circleMarker([13.2748, -16.6409], locationStyle).addTo(map).bindPopup('<b>Brikama</b><br>Bus C start');
+  L.circleMarker([13.2472, -16.5331], { ...locationStyle, fillColor: '#22c55e', radius: 10 })
+    .addTo(map).bindPopup('<b>UTG Faraba Campus</b><br>Destination');
+
+  // Bus display config — emoji and label per bus ID
+  const busConfig = {
+    bus_A: { emoji: '🔴', label: 'Bus A' },
+    bus_B: { emoji: '🔵', label: 'Bus B' },
+    bus_C: { emoji: '🟢', label: 'Bus C' },
+  };
+
+  const buses = {}, timeouts = {};
+  const arrivedAtUTG = new Set(), arrivedAtBase = new Set();
+  const UTG_LAT = 13.2472, UTG_LON = -16.5331;
+  const SIGNAL_TIMEOUT = 10000; // 10 seconds before marking signal as lost
+
+  // Simple distance check to detect if bus is at UTG or at base
+  function dist(lat1, lon1, lat2, lon2) {
+    return Math.sqrt(Math.pow(lat1-lat2,2) + Math.pow(lon1-lon2,2));
+  }
+
+  // Show the arrival popup with a countdown bar
+  let popupTimer = null;
+  function showPopup(icon, title, message, seconds=10) {
+    clearTimeout(popupTimer);
+    document.getElementById('popup-icon').textContent    = icon;
+    document.getElementById('popup-title').textContent   = title;
+    document.getElementById('popup-message').innerHTML   = message;
+    document.getElementById('popup-timer').textContent   = `Closing in ${seconds} seconds...`;
+    document.getElementById('popup-bar').style.width     = '100%';
+    document.getElementById('popup-bar').style.transition= 'none';
+    document.getElementById('popup-overlay').classList.add('show');
+
+    // Animate the countdown bar shrinking to zero
+    setTimeout(() => {
+      document.getElementById('popup-bar').style.transition = `width ${seconds}s linear`;
+      document.getElementById('popup-bar').style.width = '0%';
+    }, 100);
+
+    let remaining = seconds;
+    const tick = setInterval(() => {
+      remaining--;
+      document.getElementById('popup-timer').textContent = `Closing in ${remaining} seconds...`;
+      if (remaining <= 0) clearInterval(tick);
+    }, 1000);
+
+    popupTimer = setTimeout(() => {
+      document.getElementById('popup-overlay').classList.remove('show');
+    }, seconds * 1000);
+  }
+
+  // Called every time a bus_update message arrives from the backend
+  function updateBus(data) {
+    const { bus_id, label, lat, lon, speed_kmh, status } = data;
+    const cfg = busConfig[bus_id];
+    if (!cfg) return;
+
+    const isArrived = status === 'arrived';
+
+    // Build the map marker — shows route label while moving, "✅ Arrived" when parked
+    const iconHtml = `
+      <div class="bus-marker">
+        <div class="icon">${cfg.emoji}</div>
+        <div class="tag ${isArrived ? 'arrived' : ''}">${isArrived ? '✅ Arrived' : label}</div>
+      </div>`;
+    const icon = L.divIcon({ className: '', html: iconHtml, iconSize: [80,50], iconAnchor: [40,25] });
+
+    // Create marker on first update, move it on subsequent updates
+    if (!buses[bus_id]) {
+      buses[bus_id] = L.marker([lat,lon], { icon }).addTo(map);
+    } else {
+      buses[bus_id].setLatLng([lat,lon]);
+    }
+    buses[bus_id].setIcon(icon);
+    buses[bus_id].bindPopup(
+      `<b>${cfg.label}</b><br>Route: ${label}<br>Status: ${isArrived ? '✅ Arrived':'🚌 En Route'}<br>Speed: ${speed_kmh} km/h`
+    );
+
+    // Update the status bar at the bottom
+    const dot    = document.getElementById(`dot-${bus_id}`);
+    const detail = document.getElementById(`detail-${bus_id}`);
+    dot.className = 'status-dot';
+    if (isArrived) {
+      dot.classList.add('arrived');
+      detail.textContent = '✅ Arrived — parked';
+    } else {
+      detail.textContent = `🚌 En route — ${speed_kmh} km/h`;
+    }
+
+    // Reset signal lost timer — if no update arrives in 12s, mark as lost
+    clearTimeout(timeouts[bus_id]);
+    timeouts[bus_id] = setTimeout(() => {
+      dot.classList.add('lost');
+      detail.textContent = '⚠ Signal lost';
+      const lostIcon = L.divIcon({
+        className: '',
+        html: `<div class="bus-marker"><div class="icon">${cfg.emoji}</div><div class="tag lost">⚠ Signal Lost</div></div>`,
+        iconSize: [80,50], iconAnchor: [40,25]
+      });
+      if (buses[bus_id]) buses[bus_id].setIcon(lostIcon);
+    }, SIGNAL_TIMEOUT);
+
+    // Check if all 3 buses have arrived — trigger popup when they have
+    if (isArrived) {
+      const atUTG = dist(lat, lon, UTG_LAT, UTG_LON) < 0.01;
+
+      if (atUTG && !arrivedAtUTG.has(bus_id)) {
+        arrivedAtUTG.add(bus_id);
+        if (arrivedAtUTG.size === 3) {
+          showPopup('🎉', 'All Buses Arrived at UTG Faraba!',
+            '<b>Bus A</b> (Fajara), <b>Bus B</b> (Westfield) and <b>Bus C</b> (Brikama) have all arrived.<br><br>⏰ <b>Scheduled departure back: 11:00 AM</b>', 10);
+          arrivedAtUTG.clear(); // reset for next cycle
+        }
+      }
+
+      if (!atUTG && !arrivedAtBase.has(bus_id)) {
+        arrivedAtBase.add(bus_id);
+        if (arrivedAtBase.size === 3) {
+          showPopup('🏠', 'All Buses Back at Base!',
+            '<b>Bus A</b> at Fajara, <b>Bus B</b> at Westfield, <b>Bus C</b> at Brikama.<br><br>⏰ <b>Next departure to UTG: 2:00 PM</b>', 10);
+          arrivedAtBase.clear(); // reset for next cycle
+        }
+      }
+    }
+  }
+
+  // Connect to Node.js backend via WebSocket
+  // Every bus_update event triggers updateBus() to move the marker
+  const socket = io();
+  socket.on('connect',    () => console.log('✅ Connected to backend'));
+  socket.on('bus_update', (data) => updateBus(data));
+  socket.on('disconnect', () => console.log('❌ Lost connection to backend'));
+</script>
+</body>
+</html>
